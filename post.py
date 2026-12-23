@@ -1,6 +1,7 @@
-"""Schedule today's dua on X through Buffer's free API, shortly after a prayer time.
+"""Schedule tomorrow's dua on X through Buffer's free API, shortly after a prayer time.
 
-Runs once a day from GitHub Actions. Needs one secret: BUFFER_API_KEY.
+Runs once a day from GitHub Actions. Working a day ahead means a run that GitHub
+starts hours late still posts on time. Needs one secret: BUFFER_API_KEY.
 """
 import datetime as dt
 import json
@@ -37,10 +38,10 @@ def load_duas():
     return duas
 
 
-def prayer_time(today):
+def prayer_time(day):
     try:
         url = (
-            f"https://api.aladhan.com/v1/timingsByCity/{today:%d-%m-%Y}?"
+            f"https://api.aladhan.com/v1/timingsByCity/{day:%d-%m-%Y}?"
             + urllib.parse.urlencode({"city": CITY, "country": COUNTRY, "method": 4})
         )  # method 4 = Umm al-Qura
         hhmm = http_json(url)["data"]["timings"][PRAYER][:5]
@@ -48,7 +49,7 @@ def prayer_time(today):
         print(f"prayer times unavailable ({e}); using fallback")
         hhmm = FALLBACK[PRAYER]
     h, m = map(int, hhmm.split(":"))
-    return dt.datetime.combine(today, dt.time(h, m), TZ)
+    return dt.datetime.combine(day, dt.time(h, m), TZ)
 
 
 def gql(query, variables=None):
@@ -81,15 +82,12 @@ def x_channel_id():
 
 
 def main():
-    today = dt.datetime.now(TZ).date()
+    day = dt.datetime.now(TZ).date() + dt.timedelta(days=1)
     duas = load_duas()
-    dua = duas[(today - START_DATE).days % len(duas)]
+    dua = duas[(day - START_DATE).days % len(duas)]
     text = f"{dua}\n\n{CLOSING}"
 
-    now = dt.datetime.now(TZ)
-    due = prayer_time(today) + dt.timedelta(minutes=OFFSET_MIN)
-    if due < now + dt.timedelta(minutes=5):
-        due = now + dt.timedelta(minutes=5)
+    due = prayer_time(day) + dt.timedelta(minutes=OFFSET_MIN)
     due_utc = due.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     print(f"post at {due:%Y-%m-%d %H:%M} ({TZ.key}):\n{text}")
@@ -112,6 +110,9 @@ def main():
     }""" % (json.dumps(text, ensure_ascii=False), json.dumps(x_channel_id()), json.dumps(due_utc))
     res = gql(mutation)["createPost"]
     if "message" in res:
+        if "same content is already scheduled" in res["message"]:
+            print(f"already scheduled, nothing to do: {res['message']}")
+            return
         sys.exit(f"Buffer refused the post: {res['message']}")
     print(f"scheduled, Buffer post id {res['post']['id']}")
 
